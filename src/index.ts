@@ -1,6 +1,6 @@
 /**
  * Touchque Device Risk for the browser: recognise the browser on a sign-in,
- * sign-up or payment page and tell what kind of client it is. The script tag
+ * sign-up, password-reset or approval page and tell what kind of client it is. The script tag
  * (touchque-device.global.js, served at cdn.touchque.com/device/vX.Y.Z/script.js)
  * and the same functions as a library. Reports are signed by this browser's
  * device-bound key and encrypted so only Touchque reads them.
@@ -14,7 +14,12 @@ export type {
   DeviceRisk, DeviceRiskPurpose, DeviceRiskReport, DeviceRiskBody, DeviceRiskTraits, DeviceRiskFindings, DeviceRiskCollectOptions,
   DeviceRiskIdentifyOptions, DeviceRiskIdentification,
 } from './deviceRisk';
-export { installDeviceRiskTag, REQUEST_ID_FIELD, FORM_PURPOSE_ATTRIBUTE, DEVICE_EVENT, DEVICE_TAG_VERSION } from './deviceRiskTag';
+export { PAGE_LABEL_PATTERN, isPageLabel, cleanPagePath } from './pagePath';
+export type { DeviceRiskPageMode, DeviceRiskPageSource } from './pagePath';
+export {
+  installDeviceRiskTag, REQUEST_ID_FIELD, FORM_PURPOSE_ATTRIBUTE, DEVICE_EVENT, DEVICE_TAG_VERSION, PAGE_ATTRIBUTE, PAGE_PATH_ATTRIBUTE,
+  FORM_PAGE_ATTRIBUTE,
+} from './deviceRiskTag';
 export type { DeviceRiskTagOptions, TouchqueDevice } from './deviceRiskTag';
 export { startPointerSummary, encodePointerSummary } from './pointerSummary';
 export type { PointerSummary, PointerSummaryProbe } from './pointerSummary';

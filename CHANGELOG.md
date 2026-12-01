@@ -3,6 +3,59 @@
 All notable changes to this project will be documented in this file. The
 format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+## [3.3.0] — 2026-12-01
+
+### Added
+- **Pages.** Each report says which page it comes from: two new keys in the sealed body, right after `aud`, `pg` (the
+  page) and `pgs` (`label` or `path`); both or neither, never null or empty. A change in transit breaks the seal.
+- **Labels**: a form's `data-touchque-page`, then `identify({ page })` / `collect({ page })` /
+  `TouchqueDevice.refresh(purpose, page)` / `TouchqueDevice.value(purpose, page)`, then the script tag's
+  `data-page`. A label is lowercase ASCII letters, digits and `_ . / -`, 1 to 48 characters, and can never carry
+  what the path cleaning masks (no run of 3 digits, no letter-and-digit token, no UUID or long hex). `isPageLabel`
+  and `PAGE_LABEL_PATTERN` are exported.
+- **The cleaned path** (`cleanPagePath`, exported): only `location.pathname` is read, never the query string, the
+  fragment, the full address, the title or the referrer. Emails become `:email`, numbers of 3 digits or more `:n`,
+  UUIDs `:id`, tokens (letters mixed with digits, long hex, JWTs, random mixed case, the part after reset, verify,
+  confirm, magic, invite, activate, token, unsubscribe) `:token`; 3 small numbers in a row (a split phone number or
+  date) all `:n`; at most 6 parts and 128 characters. Sent only when the workspace's page tracking is `path`:
+  `identify()` reads the page mode from Touchque's challenge answer (`pageMode`) before it builds the report, so
+  under `label_only` and `off` no path leaves the browser (and under `off` no label either). Without an answer in
+  time, labels only. `data-page-path="off"` on the tag (`pagePath: false`) never sends the path. `collect()` sends
+  the path only with `pagePath: true`.
+- `identify()` reads `location.pathname` once, when it is called (before it waits for the challenge), so a
+  single-page app that moves on meanwhile cannot give the identification the next page.
+- The identification adds `page`, `pageSource` and `pageMode`; the `touchque:device` event's detail adds `page` and
+  `pageSource`; `TouchqueDevice.page` is the page the tag uses now. `PAGE_ATTRIBUTE`, `PAGE_PATH_ATTRIBUTE`,
+  `FORM_PAGE_ATTRIBUTE` and the types `DeviceRiskPageMode`, `DeviceRiskPageSource` are exported.
+- **Single-page apps**: one identification per (purpose, page). At most 4 pages per purpose per tab (the least
+  recently used goes, its timer stopped); only the newest page of each purpose is refreshed after 10 minutes and
+  after a submit; a new page's identification starts on its form's focus or submit (a scan alone starts only a
+  purpose's first identification, as before), at most one every 5 seconds per purpose. A form sent before its page
+  has one carries the newest identification of its purpose. The tag never patches `history` and never listens to
+  `popstate`.
+- The page's first identification carries the label all forms of the page's purpose share, and it does not count
+  toward the 5 seconds, so a labelled form focused or sent right after the load gets its own label (no path line is
+  made for a labelled page). A tag that runs while the document is still loading starts it when the parser has
+  reached the forms (`DOMContentLoaded`).
+- A path's identification is refreshed (after 10 minutes, after a submit) only while the browser is on that path; a
+  refresh due on another route waits until the form is used on its path again, so a sign-in never carries the next
+  route's page.
+- A failed identification is tried again when its form is focused or added (at most once every 5 seconds), as
+  3.2.0 did on a form added later. `identify()` and `collect()` with no `window` (a server render) no longer throw:
+  no page is sent.
+- An invalid label is skipped with one console warning that gives the length, never the value.
+
+### Changed
+- **No Referer.** Every call of the tag (the challenge, the report, late evidence) uses
+  `referrerPolicy: 'no-referrer'`, so a first-party proxy never receives the page's full address. Late evidence at a
+  submit to your own `/_tq/` origin is now a keepalive fetch (with the page's cookies there, as before) instead of a
+  beacon, which cannot leave the `Referer` out.
+- README: a Pages section; the script tag examples carry `referrerpolicy="no-referrer"`; the nginx example clears
+  `Referer` and the Next.js example drops it; "payment pages" removed (Device risk is for sign-in, sign-up,
+  password-reset and approval pages), also in the package description.
+
 ## [3.2.0] — 2026-11-25
 
 ### Added

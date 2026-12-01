@@ -1,0 +1,1361 @@
+{
+  "description": "Touchque Device risk pages (contract dr-pages-contract-2026-12-01.md): the page value a report carries (pg, pgs), the automatic path cleaning in the browser (cleanPath) and again on the server (serverPath), label validation, the check page argument, the tag precedence, what the server stores and the stored origin (origin). Generated from the contract's reference implementation; every implementation must give these outputs exactly. Strings are JSON strings (UTF-16 escapes where needed). Lengths are Unicode code points.",
+  "version": 2,
+  "constants": {
+    "maxSegments": 6,
+    "maxPathCodePoints": 128,
+    "maxSegmentCodePoints": 64,
+    "maxBrowserInput": 2048,
+    "maxServerInput": 512,
+    "labelPattern": "^[a-z0-9][a-z0-9_./-]{0,47}$",
+    "placeholders": [
+      ":email",
+      ":n",
+      ":id",
+      ":token",
+      ":more"
+    ],
+    "pageCap": 200,
+    "newPagesPerHour": 20,
+    "newPagesPerNetworkPerHour": 3,
+    "pageMinVisitors": 5,
+    "otherPage": "~other",
+    "nonePageFilter": "~none",
+    "foreignOrigin": "~foreign",
+    "pageModes": [
+      "path",
+      "label_only",
+      "off"
+    ],
+    "defaultPageMode": "path",
+    "secretAfter": [
+      "reset",
+      "password-reset",
+      "reset-password",
+      "verify",
+      "confirm",
+      "magic",
+      "magic-link",
+      "invite",
+      "activate",
+      "token",
+      "unsubscribe",
+      "login-link"
+    ],
+    "webOriginPattern": "^https?://[a-z0-9.-]{1,253}(:[0-9]{1,5})?$ and new URL(s).origin === s"
+  },
+  "cleanPath": [
+    {
+      "name": "root",
+      "input": "/",
+      "expected": "/"
+    },
+    {
+      "name": "empty string",
+      "input": "",
+      "expected": "/"
+    },
+    {
+      "name": "no leading slash",
+      "input": "login",
+      "expected": "/login"
+    },
+    {
+      "name": "plain page",
+      "input": "/login",
+      "expected": "/login"
+    },
+    {
+      "name": "uppercase and trailing slash",
+      "input": "/Login/",
+      "expected": "/login"
+    },
+    {
+      "name": "two segments, trailing slash",
+      "input": "/checkout/login/",
+      "expected": "/checkout/login"
+    },
+    {
+      "name": "double slashes collapse",
+      "input": "//double//slash//",
+      "expected": "/double/slash"
+    },
+    {
+      "name": "email segment",
+      "input": "/users/ali@x.com/edit",
+      "expected": "/users/:email/edit"
+    },
+    {
+      "name": "percent-encoded email (decoded once)",
+      "input": "/users/ali%40x.com/edit",
+      "expected": "/users/:email/edit"
+    },
+    {
+      "name": "social handle with @",
+      "input": "/u/@ayse",
+      "expected": "/u/:email"
+    },
+    {
+      "name": "report example: mixed token",
+      "input": "/reset/abc123XYZtoken",
+      "expected": "/reset/:token"
+    },
+    {
+      "name": "number of 5 digits",
+      "input": "/orders/12345",
+      "expected": "/orders/:n"
+    },
+    {
+      "name": "number of 2 digits kept",
+      "input": "/step/2",
+      "expected": "/step/2"
+    },
+    {
+      "name": "404 is a number",
+      "input": "/404",
+      "expected": "/:n"
+    },
+    {
+      "name": "phone number digits",
+      "input": "/acct/905551112233",
+      "expected": "/acct/:n"
+    },
+    {
+      "name": "plus sign is not allowed",
+      "input": "/acct/+905551112233",
+      "expected": "/acct/:token"
+    },
+    {
+      "name": "version segment kept",
+      "input": "/v1/sign-in",
+      "expected": "/v1/sign-in"
+    },
+    {
+      "name": "one digit in a word kept",
+      "input": "/2fa",
+      "expected": "/2fa"
+    },
+    {
+      "name": "digit run of 3 in a word",
+      "input": "/order-123",
+      "expected": "/:n"
+    },
+    {
+      "name": "year in a word",
+      "input": "/promo2024",
+      "expected": "/:n"
+    },
+    {
+      "name": "short mixed code (3 digits with letters)",
+      "input": "/a1b2c3",
+      "expected": "/:token"
+    },
+    {
+      "name": "uuid with hyphens",
+      "input": "/invite/550e8400-e29b-41d4-a716-446655440000",
+      "expected": "/invite/:id"
+    },
+    {
+      "name": "uuid without hyphens, uppercase",
+      "input": "/invite/550E8400E29B41D4A716446655440000",
+      "expected": "/invite/:id"
+    },
+    {
+      "name": "long hex",
+      "input": "/t/0123456789abcdef0123",
+      "expected": "/t/:token"
+    },
+    {
+      "name": "15 hex (mixed rule)",
+      "input": "/t/0123456789abcde",
+      "expected": "/t/:token"
+    },
+    {
+      "name": "letters-only hex word kept",
+      "input": "/deadbeef",
+      "expected": "/deadbeef"
+    },
+    {
+      "name": "16 hex letters only (hex rule)",
+      "input": "/t/deadbeefdeadbeef",
+      "expected": "/t/:token"
+    },
+    {
+      "name": "JWT in the path",
+      "input": "/magic/eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.c2lnbmF0dXJl",
+      "expected": "/magic/:token"
+    },
+    {
+      "name": "base64-ish letters-only JWT header",
+      "input": "/magic/eyJhbGciOiJIUzIx",
+      "expected": "/magic/:token"
+    },
+    {
+      "name": "long base64url token",
+      "input": "/magic/AbCdEfGhIjKlMnOpQrStUvWxYz012345",
+      "expected": "/magic/:token"
+    },
+    {
+      "name": "letters-only token after reset",
+      "input": "/reset/abcdefghijklmnop",
+      "expected": "/reset/:token"
+    },
+    {
+      "name": "letters-only token elsewhere kept (limitation)",
+      "input": "/s/abcdefghijklmnop",
+      "expected": "/s/abcdefghijklmnop"
+    },
+    {
+      "name": "person name in path kept (limitation: use a label)",
+      "input": "/user/john-smith",
+      "expected": "/user/john-smith"
+    },
+    {
+      "name": "query string never read",
+      "input": "/login?email=a@b.com&token=123",
+      "expected": "/login"
+    },
+    {
+      "name": "fragment never read",
+      "input": "/login#access_token=abc",
+      "expected": "/login"
+    },
+    {
+      "name": "six segments kept",
+      "input": "/a/b/c/d/e/f",
+      "expected": "/a/b/c/d/e/f"
+    },
+    {
+      "name": "more than six segments",
+      "input": "/a/b/c/d/e/f/g/h",
+      "expected": "/a/b/c/d/e/:more"
+    },
+    {
+      "name": "segment of exactly 64 code points kept",
+      "input": "/xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "expected": "/xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+    },
+    {
+      "name": "segment of 65 code points",
+      "input": "/xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "expected": "/:token"
+    },
+    {
+      "name": "total over 128 code points",
+      "input": "/gggggggggggggggggggggggggggggg/hhhhhhhhhhhhhhhhhhhhhhhhhhhhhh/iiiiiiiiiiiiiiiiiiiiiiiiiiiiii/jjjjjjjjjjjjjjjjjjjjjjjjjjjjjj/kkkkkkkkkkkkkkkkkkkkkkkkkkkkkk",
+      "expected": "/gggggggggggggggggggggggggggggg/hhhhhhhhhhhhhhhhhhhhhhhhhhhhhh/iiiiiiiiiiiiiiiiiiiiiiiiiiiiii/:more"
+    },
+    {
+      "name": "malformed percent-encoding",
+      "input": "/x/%E0%A4%A",
+      "expected": "/x/:token"
+    },
+    {
+      "name": "non-standard %u escape",
+      "input": "/x/%u0041",
+      "expected": "/x/:token"
+    },
+    {
+      "name": "encoded slash inside a segment",
+      "input": "/files/a%2Fb",
+      "expected": "/files/:token"
+    },
+    {
+      "name": "encoded dot-dot traversal",
+      "input": "/%2e%2e/admin",
+      "expected": "/admin"
+    },
+    {
+      "name": "dot segments dropped",
+      "input": "/a/./b/../c",
+      "expected": "/a/b/c"
+    },
+    {
+      "name": "encoded space",
+      "input": "/a%20b/login",
+      "expected": "/:token/login"
+    },
+    {
+      "name": "encoded NUL",
+      "input": "/foo%00bar",
+      "expected": "/:token"
+    },
+    {
+      "name": "HTML in the path",
+      "input": "/%3Cscript%3Ealert(1)%3C/script%3E",
+      "expected": "/:token/:token"
+    },
+    {
+      "name": "quote and angle brackets",
+      "input": "/x/%22%3E%3Cimg",
+      "expected": "/x/:token"
+    },
+    {
+      "name": "Turkish letters decoded",
+      "input": "/giri%C5%9F",
+      "expected": "/giriş"
+    },
+    {
+      "name": "Turkish capital dotted I lowercased",
+      "input": "/G%C4%B0R%C4%B0%C5%9E",
+      "expected": "/gi̇ri̇ş"
+    },
+    {
+      "name": "composed and decomposed e-acute are one",
+      "input": "/caf%C3%A9",
+      "expected": "/café"
+    },
+    {
+      "name": "decomposed e-acute normalised (NFC)",
+      "input": "/cafe%CC%81",
+      "expected": "/café"
+    },
+    {
+      "name": "Arabic-Indic digits are digits",
+      "input": "/%D9%A1%D9%A2%D9%A3%D9%A4",
+      "expected": "/:n"
+    },
+    {
+      "name": "bidi override is not allowed",
+      "input": "/x/%E2%80%AEevil",
+      "expected": "/x/:token"
+    },
+    {
+      "name": "already clean placeholders kept",
+      "input": "/orders/:n/items/:id",
+      "expected": "/orders/:n/items/:id"
+    },
+    {
+      "name": "colon segment that is not a placeholder",
+      "input": "/:foo/bar",
+      "expected": "/:token/bar"
+    },
+    {
+      "name": "double-encoded @ stays coded",
+      "input": "/u/ali%2540x.com",
+      "expected": "/u/:token"
+    },
+    {
+      "name": "tilde, dot, underscore and hyphen kept",
+      "input": "/~help/sign_in.v2/re-set",
+      "expected": "/~help/sign_in.v2/re-set"
+    },
+    {
+      "name": "input longer than 2048 characters",
+      "input": "/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/ab/",
+      "expected": "/ab/ab/ab/ab/ab/:more"
+    },
+    {
+      "name": "split phone number with dots",
+      "input": "/contact/06.12.34.56.78",
+      "expected": "/contact/:n"
+    },
+    {
+      "name": "split phone number with hyphens",
+      "input": "/tel/05-55-11-12-23",
+      "expected": "/tel/:n"
+    },
+    {
+      "name": "phone number in path segments",
+      "input": "/tel/90/555/11/22/33",
+      "expected": "/tel/:n/:n/:n/:n/:n"
+    },
+    {
+      "name": "birth date in one segment",
+      "input": "/dob/01-12-90",
+      "expected": "/dob/:n"
+    },
+    {
+      "name": "birth date in path segments",
+      "input": "/dob/01/12/90",
+      "expected": "/dob/:n/:n/:n"
+    },
+    {
+      "name": "date archive",
+      "input": "/archive/2026/12/01",
+      "expected": "/archive/:n/:n/:n"
+    },
+    {
+      "name": "two small numbers kept",
+      "input": "/a/1/2",
+      "expected": "/a/1/2"
+    },
+    {
+      "name": "superscript digits",
+      "input": "/acct/⁹⁰⁵⁵⁵¹¹¹²²³³",
+      "expected": "/acct/:n"
+    },
+    {
+      "name": "circled digits",
+      "input": "/acct/%E2%91%A0%E2%91%A1%E2%91%A2%E2%91%A3%E2%91%A4%E2%91%A5",
+      "expected": "/acct/:n"
+    },
+    {
+      "name": "fullwidth at sign",
+      "input": "/u/ali%EF%BC%A0x.com",
+      "expected": "/u/:email"
+    },
+    {
+      "name": "short order code",
+      "input": "/order/A12B34C56",
+      "expected": "/order/:token"
+    },
+    {
+      "name": "short link code",
+      "input": "/r/x7k9q2",
+      "expected": "/r/:token"
+    },
+    {
+      "name": "invite code",
+      "input": "/invite/Ab3dE5fG7",
+      "expected": "/invite/:token"
+    },
+    {
+      "name": "plate-like code",
+      "input": "/plate/34ab12",
+      "expected": "/plate/:token"
+    },
+    {
+      "name": "video-id-like code",
+      "input": "/s/dQw4w9WgXcQ",
+      "expected": "/s/:token"
+    },
+    {
+      "name": "mixed-case letters-only token",
+      "input": "/reset/AbCdEfGhIjKlMnOp",
+      "expected": "/reset/:token"
+    },
+    {
+      "name": "mixed-case token, no context word",
+      "input": "/x/aBcDeFgHiJkLmNoPqRsTuV",
+      "expected": "/x/:token"
+    },
+    {
+      "name": "short mixed-case token after reset",
+      "input": "/reset/AbCdEfGhIjKl",
+      "expected": "/reset/:token"
+    },
+    {
+      "name": "letters-only code after verify",
+      "input": "/verify/abcdefgh",
+      "expected": "/verify/:token"
+    },
+    {
+      "name": "uuid after invite stays an id",
+      "input": "/invite/550e8400-e29b-41d4-a716-446655440000/accept",
+      "expected": "/invite/:id/accept"
+    },
+    {
+      "name": "number after reset stays a number",
+      "input": "/reset/12345",
+      "expected": "/reset/:n"
+    },
+    {
+      "name": "context word last",
+      "input": "/account/reset",
+      "expected": "/account/reset"
+    },
+    {
+      "name": "forgot password page kept",
+      "input": "/forgotpassword",
+      "expected": "/forgotpassword"
+    },
+    {
+      "name": "invisible Hangul filler",
+      "input": "/u/%E3%85%A4ali",
+      "expected": "/u/:token"
+    },
+    {
+      "name": "variation selector",
+      "input": "/x/caf%C3%A9%EF%B8%8F",
+      "expected": "/x/:token"
+    },
+    {
+      "name": "compatibility letter folded (NFKC)",
+      "input": "/%E2%84%8Cello",
+      "expected": "/hello"
+    },
+    {
+      "name": "camel-case page name kept",
+      "input": "/MyAccountSettings",
+      "expected": "/myaccountsettings"
+    },
+    {
+      "name": "two digits in a word kept",
+      "input": "/covid-19",
+      "expected": "/covid-19"
+    },
+    {
+      "name": "i18n kept",
+      "input": "/i18n",
+      "expected": "/i18n"
+    },
+    {
+      "name": "three digits with letters",
+      "input": "/24-7-support",
+      "expected": "/:token"
+    },
+    {
+      "name": "stacked combining marks (3 left after NFKC)",
+      "input": "/a%CC%81%CC%81%CC%81%CC%81",
+      "expected": "/:token"
+    },
+    {
+      "name": "two combining marks kept",
+      "input": "/a%CC%81%CC%82",
+      "expected": "/á̂"
+    },
+    {
+      "name": "Devanagari word kept",
+      "input": "/%E0%A4%95%E0%A5%8D%E0%A4%B7%E0%A4%BF%E0%A4%A4%E0%A4%BF",
+      "expected": "/क्षिति"
+    },
+    {
+      "name": "Cyrillic name kept (limitation)",
+      "input": "/user/%D0%B8%D0%B2%D0%B0%D0%BD-%D0%BF%D0%B5%D1%82%D1%80%D0%BE%D0%B2",
+      "expected": "/user/иван-петров"
+    },
+    {
+      "name": "tilde user dir kept (limitation)",
+      "input": "/~jsmith/",
+      "expected": "/~jsmith"
+    },
+    {
+      "name": "base64 of an email, letters only, kept (limitation)",
+      "input": "/u/YUBiLmNv",
+      "expected": "/u/yubilmnv"
+    }
+  ],
+  "cleanPathNonString": [
+    {
+      "name": "not a string",
+      "input": null,
+      "expected": null
+    }
+  ],
+  "serverPath": [
+    {
+      "name": "browser output passes unchanged",
+      "input": "/checkout/login",
+      "expected": "/checkout/login"
+    },
+    {
+      "name": "uppercase and trailing slash",
+      "input": "/Checkout/Login/",
+      "expected": "/checkout/login"
+    },
+    {
+      "name": "placeholders kept",
+      "input": "/a/:n/b/:token",
+      "expected": "/a/:n/b/:token"
+    },
+    {
+      "name": "more marker kept",
+      "input": "/a/b/c/d/e/:more",
+      "expected": "/a/b/c/d/e/:more"
+    },
+    {
+      "name": "no leading slash",
+      "input": "login",
+      "expected": null
+    },
+    {
+      "name": "empty",
+      "input": "",
+      "expected": null
+    },
+    {
+      "name": "not a string",
+      "input": 42,
+      "expected": null
+    },
+    {
+      "name": "longer than 512",
+      "input": "/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "expected": null
+    },
+    {
+      "name": "query cut",
+      "input": "/login?x=1",
+      "expected": "/login"
+    },
+    {
+      "name": "never decodes: a percent sign is coded",
+      "input": "/users/ali%40x.com",
+      "expected": "/users/:token"
+    },
+    {
+      "name": "hostile client sends an email",
+      "input": "/users/ali@x.com",
+      "expected": "/users/:email"
+    },
+    {
+      "name": "hostile client sends a number",
+      "input": "/orders/998877",
+      "expected": "/orders/:n"
+    },
+    {
+      "name": "uppercase placeholder is not one",
+      "input": "/:N",
+      "expected": "/:token"
+    },
+    {
+      "name": "traversal dropped",
+      "input": "/../etc/passwd",
+      "expected": "/etc/passwd"
+    },
+    {
+      "name": "seven segments",
+      "input": "/a/b/c/d/e/f/g",
+      "expected": "/a/b/c/d/e/:more"
+    },
+    {
+      "name": "control character",
+      "input": "/a\u0007b",
+      "expected": "/:token"
+    },
+    {
+      "name": "spaces",
+      "input": "/a b",
+      "expected": "/:token"
+    },
+    {
+      "name": "hostile client: order code",
+      "input": "/order/A12B34C56",
+      "expected": "/order/:token"
+    },
+    {
+      "name": "hostile client: mixed-case token",
+      "input": "/reset/AbCdEfGhIjKlMnOp",
+      "expected": "/reset/:token"
+    },
+    {
+      "name": "hostile client: fullwidth at sign",
+      "input": "/u/ali＠x.com",
+      "expected": "/u/:email"
+    },
+    {
+      "name": "hostile client: superscript digits",
+      "input": "/acct/⁹⁰⁵⁵⁵¹¹¹²²³³",
+      "expected": "/acct/:n"
+    },
+    {
+      "name": "hostile client: date in segments",
+      "input": "/dob/01/12/90",
+      "expected": "/dob/:n/:n/:n"
+    },
+    {
+      "name": "hostile client: letters-only reset token",
+      "input": "/reset/abcdefghijklmnop",
+      "expected": "/reset/:token"
+    },
+    {
+      "name": "hostile client: newline",
+      "input": "/a\nb",
+      "expected": "/:token"
+    }
+  ],
+  "label": [
+    {
+      "input": "checkout-login",
+      "valid": true
+    },
+    {
+      "input": "login",
+      "valid": true
+    },
+    {
+      "input": "a",
+      "valid": true
+    },
+    {
+      "input": "0",
+      "valid": true
+    },
+    {
+      "input": "checkout/login",
+      "valid": true
+    },
+    {
+      "input": "step-2",
+      "valid": true
+    },
+    {
+      "input": "2fa",
+      "valid": true
+    },
+    {
+      "input": "sign_in.v2",
+      "valid": true
+    },
+    {
+      "input": "abbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "valid": false
+    },
+    {
+      "input": "",
+      "valid": false
+    },
+    {
+      "input": "Checkout",
+      "valid": false
+    },
+    {
+      "input": "-login",
+      "valid": false
+    },
+    {
+      "input": "_login",
+      "valid": false
+    },
+    {
+      "input": "~other",
+      "valid": false
+    },
+    {
+      "input": "a b",
+      "valid": false
+    },
+    {
+      "input": "login!",
+      "valid": false
+    },
+    {
+      "input": "abbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "valid": false
+    },
+    {
+      "input": "order-12345",
+      "valid": false
+    },
+    {
+      "input": "promo2024",
+      "valid": false
+    },
+    {
+      "input": "abc123def456",
+      "valid": false
+    },
+    {
+      "input": "a1b2c3",
+      "valid": false
+    },
+    {
+      "input": "x7k9q2",
+      "valid": false
+    },
+    {
+      "input": "tel-05-55-11-12-23",
+      "valid": false
+    },
+    {
+      "input": "user-ayse",
+      "valid": true
+    },
+    {
+      "input": "checkout-login-v2",
+      "valid": true
+    },
+    {
+      "input": "sign-in-step-2",
+      "valid": true
+    },
+    {
+      "input": "ab12-cd34-ef56",
+      "valid": false
+    },
+    {
+      "input": "step/1/2/3",
+      "valid": false
+    },
+    {
+      "input": "step/1/2",
+      "valid": true
+    },
+    {
+      "input": "a//b",
+      "valid": false
+    },
+    {
+      "input": "a/",
+      "valid": false
+    },
+    {
+      "input": "x/..",
+      "valid": false
+    },
+    {
+      "input": "a/./b",
+      "valid": false
+    },
+    {
+      "input": "user@x",
+      "valid": false
+    },
+    {
+      "input": "çıkış",
+      "valid": false
+    },
+    {
+      "input": null,
+      "valid": false
+    },
+    {
+      "input": 123,
+      "valid": false
+    },
+    {
+      "input": "login\n",
+      "valid": false
+    },
+    {
+      "input": "/login",
+      "valid": false
+    },
+    {
+      "input": "checkout/550e8400e29b41d4a716446655440000",
+      "valid": false
+    }
+  ],
+  "checkPage": [
+    {
+      "input": "__undefined__",
+      "ok": true,
+      "page": null,
+      "pageSource": null
+    },
+    {
+      "input": null,
+      "ok": true,
+      "page": null,
+      "pageSource": null
+    },
+    {
+      "input": "checkout-login",
+      "ok": true,
+      "page": "checkout-login",
+      "pageSource": "label"
+    },
+    {
+      "input": "/Checkout/Login/",
+      "ok": true,
+      "page": "/checkout/login",
+      "pageSource": "path"
+    },
+    {
+      "input": "/orders/12345",
+      "ok": true,
+      "page": "/orders/:n",
+      "pageSource": "path"
+    },
+    {
+      "input": "Checkout",
+      "ok": false
+    },
+    {
+      "input": 123,
+      "ok": false
+    },
+    {
+      "input": "/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "ok": false
+    },
+    {
+      "input": "/",
+      "ok": true,
+      "page": "/",
+      "pageSource": "path"
+    },
+    {
+      "input": "login/..",
+      "ok": false
+    },
+    {
+      "input": "/reset?token=abc&email=a@b.com",
+      "ok": true,
+      "page": "/reset",
+      "pageSource": "path"
+    }
+  ],
+  "resolvePage": [
+    {
+      "name": "form label wins",
+      "input": {
+        "form": "checkout-login",
+        "explicit": "reset",
+        "script": "login",
+        "pathname": "/x",
+        "pageMode": "path"
+      },
+      "expected": {
+        "pg": "checkout-login",
+        "pgs": "label"
+      }
+    },
+    {
+      "name": "invalid form label falls through to the explicit one",
+      "input": {
+        "form": "Bad Label",
+        "explicit": "reset",
+        "script": "login",
+        "pathname": "/x",
+        "pageMode": "path"
+      },
+      "expected": {
+        "pg": "reset",
+        "pgs": "label"
+      }
+    },
+    {
+      "name": "script label",
+      "input": {
+        "script": "login",
+        "pathname": "/x",
+        "pageMode": "path"
+      },
+      "expected": {
+        "pg": "login",
+        "pgs": "label"
+      }
+    },
+    {
+      "name": "automatic path when the workspace allows it",
+      "input": {
+        "pathname": "/account/reset/abc123XYZtoken9",
+        "pageMode": "path"
+      },
+      "expected": {
+        "pg": "/account/reset/:token",
+        "pgs": "path"
+      }
+    },
+    {
+      "name": "no automatic path under label_only",
+      "input": {
+        "pathname": "/account/reset",
+        "pageMode": "label_only"
+      },
+      "expected": {
+        "pg": null,
+        "pgs": null
+      }
+    },
+    {
+      "name": "labels still sent under label_only",
+      "input": {
+        "script": "reset",
+        "pathname": "/account/reset",
+        "pageMode": "label_only"
+      },
+      "expected": {
+        "pg": "reset",
+        "pgs": "label"
+      }
+    },
+    {
+      "name": "nothing at all when off",
+      "input": {
+        "form": "checkout-login",
+        "pathname": "/x",
+        "pageMode": "off"
+      },
+      "expected": {
+        "pg": null,
+        "pgs": null
+      }
+    },
+    {
+      "name": "mode unknown (no challenge answer): no path",
+      "input": {
+        "pathname": "/login",
+        "pageMode": null
+      },
+      "expected": {
+        "pg": null,
+        "pgs": null
+      }
+    },
+    {
+      "name": "mode unknown: a label is still sent",
+      "input": {
+        "script": "login",
+        "pathname": "/login",
+        "pageMode": null
+      },
+      "expected": {
+        "pg": "login",
+        "pgs": "label"
+      }
+    },
+    {
+      "name": "integrator turned the path off",
+      "input": {
+        "pathname": "/login",
+        "pageMode": "path",
+        "pagePath": false
+      },
+      "expected": {
+        "pg": null,
+        "pgs": null
+      }
+    },
+    {
+      "name": "invalid script label, path allowed",
+      "input": {
+        "script": "Login Page",
+        "pathname": "/login",
+        "pageMode": "path"
+      },
+      "expected": {
+        "pg": "/login",
+        "pgs": "path"
+      }
+    }
+  ],
+  "storedPage": [
+    {
+      "name": "path under path mode",
+      "input": {
+        "pg": "/login",
+        "pgs": "path",
+        "platform": "web",
+        "pageMode": "path"
+      },
+      "expected": {
+        "page": "/login",
+        "pageSource": "path"
+      }
+    },
+    {
+      "name": "path dropped under label_only",
+      "input": {
+        "pg": "/login",
+        "pgs": "path",
+        "platform": "web",
+        "pageMode": "label_only"
+      },
+      "expected": {
+        "page": null,
+        "pageSource": null
+      }
+    },
+    {
+      "name": "label dropped under off",
+      "input": {
+        "pg": "checkout",
+        "pgs": "label",
+        "platform": "web",
+        "pageMode": "off"
+      },
+      "expected": {
+        "page": null,
+        "pageSource": null
+      }
+    },
+    {
+      "name": "label under label_only",
+      "input": {
+        "pg": "checkout",
+        "pgs": "label",
+        "platform": "web",
+        "pageMode": "label_only"
+      },
+      "expected": {
+        "page": "checkout",
+        "pageSource": "label"
+      }
+    },
+    {
+      "name": "an app never sends a path",
+      "input": {
+        "pg": "/login",
+        "pgs": "path",
+        "platform": "ios",
+        "pageMode": "path"
+      },
+      "expected": {
+        "page": null,
+        "pageSource": null
+      }
+    },
+    {
+      "name": "an app screen label",
+      "input": {
+        "pg": "login-screen",
+        "pgs": "label",
+        "platform": "android",
+        "pageMode": "path"
+      },
+      "expected": {
+        "page": "login-screen",
+        "pageSource": "label"
+      }
+    },
+    {
+      "name": "pg without pgs is ignored",
+      "input": {
+        "pg": "/x",
+        "platform": "web",
+        "pageMode": "path"
+      },
+      "expected": {
+        "page": null,
+        "pageSource": null
+      }
+    },
+    {
+      "name": "invalid label",
+      "input": {
+        "pg": "Bad",
+        "pgs": "label",
+        "platform": "web",
+        "pageMode": "path"
+      },
+      "expected": {
+        "page": null,
+        "pageSource": null
+      }
+    },
+    {
+      "name": "hostile unclean path is cleaned again",
+      "input": {
+        "pg": "/users/ali@x.com/Orders/12345",
+        "pgs": "path",
+        "platform": "web",
+        "pageMode": "path"
+      },
+      "expected": {
+        "page": "/users/:email/orders/:n",
+        "pageSource": "path"
+      }
+    },
+    {
+      "name": "path over 512 characters",
+      "input": {
+        "pg": "/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "pgs": "path",
+        "platform": "web",
+        "pageMode": "path"
+      },
+      "expected": {
+        "page": null,
+        "pageSource": null
+      }
+    },
+    {
+      "name": "unknown pgs",
+      "input": {
+        "pg": "login",
+        "pgs": "screen",
+        "platform": "web",
+        "pageMode": "path"
+      },
+      "expected": {
+        "page": null,
+        "pageSource": null
+      }
+    },
+    {
+      "name": "look-alike site (own false) stores no page",
+      "input": {
+        "pg": "/login",
+        "pgs": "path",
+        "platform": "web",
+        "pageMode": "path",
+        "own": false
+      },
+      "expected": {
+        "page": null,
+        "pageSource": null
+      }
+    },
+    {
+      "name": "site could not be compared (own null) stores no page",
+      "input": {
+        "pg": "checkout",
+        "pgs": "label",
+        "platform": "web",
+        "pageMode": "path",
+        "own": null
+      },
+      "expected": {
+        "page": null,
+        "pageSource": null
+      }
+    },
+    {
+      "name": "unlisted app (own false) stores no page",
+      "input": {
+        "pg": "login-screen",
+        "pgs": "label",
+        "platform": "ios",
+        "pageMode": "path",
+        "own": false
+      },
+      "expected": {
+        "page": null,
+        "pageSource": null
+      }
+    }
+  ],
+  "origin": [
+    {
+      "name": "web origin",
+      "input": {
+        "aud": "https://shop.example.com",
+        "platform": "web"
+      },
+      "expected": "https://shop.example.com"
+    },
+    {
+      "name": "upper case lowered",
+      "input": {
+        "aud": "https://Shop.Example.COM",
+        "platform": "web"
+      },
+      "expected": "https://shop.example.com"
+    },
+    {
+      "name": "port kept",
+      "input": {
+        "aud": "http://localhost:8099",
+        "platform": "web"
+      },
+      "expected": "http://localhost:8099"
+    },
+    {
+      "name": "default port is not an origin",
+      "input": {
+        "aud": "https://shop.example.com:443",
+        "platform": "web"
+      },
+      "expected": null
+    },
+    {
+      "name": "path refused",
+      "input": {
+        "aud": "https://shop.example.com/login",
+        "platform": "web"
+      },
+      "expected": null
+    },
+    {
+      "name": "trailing slash refused",
+      "input": {
+        "aud": "https://shop.example.com/",
+        "platform": "web"
+      },
+      "expected": null
+    },
+    {
+      "name": "userinfo refused",
+      "input": {
+        "aud": "https://ali.yilmaz@x.com",
+        "platform": "web"
+      },
+      "expected": null
+    },
+    {
+      "name": "newline refused",
+      "input": {
+        "aud": "https://x.brand.com/\n=cmd",
+        "platform": "web"
+      },
+      "expected": null
+    },
+    {
+      "name": "tab refused",
+      "input": {
+        "aud": "https://x.br\tand.com",
+        "platform": "web"
+      },
+      "expected": null
+    },
+    {
+      "name": "HTML refused",
+      "input": {
+        "aud": "https://x.brand.com/<b>x</b>",
+        "platform": "web"
+      },
+      "expected": null
+    },
+    {
+      "name": "free text refused",
+      "input": {
+        "aud": "john smith",
+        "platform": "web"
+      },
+      "expected": null
+    },
+    {
+      "name": "other scheme refused",
+      "input": {
+        "aud": "ftp://x.com",
+        "platform": "web"
+      },
+      "expected": null
+    },
+    {
+      "name": "empty",
+      "input": {
+        "aud": "",
+        "platform": "web"
+      },
+      "expected": null
+    },
+    {
+      "name": "not a string",
+      "input": {
+        "aud": 42,
+        "platform": "web"
+      },
+      "expected": null
+    },
+    {
+      "name": "iOS app id",
+      "input": {
+        "aud": "ios-app:com.example.shop",
+        "platform": "ios"
+      },
+      "expected": "ios-app:com.example.shop"
+    },
+    {
+      "name": "iOS app id on the web is refused",
+      "input": {
+        "aud": "ios-app:com.example.shop",
+        "platform": "web"
+      },
+      "expected": null
+    },
+    {
+      "name": "iOS id with one component refused",
+      "input": {
+        "aud": "ios-app:shop",
+        "platform": "ios"
+      },
+      "expected": null
+    },
+    {
+      "name": "Android package",
+      "input": {
+        "aud": "android-app:com.example.shop",
+        "platform": "android"
+      },
+      "expected": "android-app:com.example.shop"
+    },
+    {
+      "name": "Android package with a hyphen refused",
+      "input": {
+        "aud": "android-app:com.ex-ample.shop",
+        "platform": "android"
+      },
+      "expected": null
+    }
+  ],
+  "bodyExamples": {
+    "note": "Where pg and pgs sit in a report body. The web tag writes them after aud; the order in the JSON text does not matter to the server (the seal digests the exact text). Phone SDKs write canonical JSON (keys sorted by code point: ... \"p\", \"pg\", \"pgs\", \"pl\", ...). A body without a page has neither key (never null, never empty).",
+    "web": "{\"v\":1,\"p\":\"sign_in\",\"aud\":\"https://shop.example.com\",\"pg\":\"/checkout/login\",\"pgs\":\"path\",\"iat\":1764590400,\"nonce\":\"AAAAAAAAAAAAAAAAAAAAAA\",\"sid\":null,\"tv\":\"3.3.0\",\"t\":{},\"s\":{},\"ms\":12}",
+    "ios": "{\"aud\":\"ios-app:com.example.shop\",\"iat\":1764590400,\"ms\":12,\"nonce\":\"AAAAAAAAAAAAAAAAAAAAAA\",\"p\":\"sign_in\",\"pg\":\"checkout-login\",\"pgs\":\"label\",\"pl\":\"ios\",\"s\":{\"app\":[]},\"sid\":\"tq2_00000000000000000000000000000000\",\"t\":{},\"tv\":\"1.1.0\",\"v\":1}"
+  },
+  "idempotence": "For every cleanPath output o: serverPath(o) === o (checked when this file was generated, and on 200,000 random strings over a B 1 - . _ ~ % ş İ ² ① ＠ U+3164 U+0301 é ٣ / Z 9 with 0 failures)."
+}

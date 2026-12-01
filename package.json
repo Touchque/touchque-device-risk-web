@@ -1,7 +1,7 @@
 {
   "name": "@touchque/device-risk",
-  "version": "3.2.0",
-  "description": "Touchque Device Risk for the browser: recognise browsers on sign-in, sign-up and payment pages, tell bots, emulators and spoofed browsers apart; the script tag served at cdn.touchque.com/device",
+  "version": "3.3.0",
+  "description": "Touchque Device Risk for the browser: recognise browsers on sign-in, sign-up, password-reset and approval pages, tell bots, emulators and spoofed browsers apart; the script tag served at cdn.touchque.com/device",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/Touchque/touchque-device-risk-web.git"

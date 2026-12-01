@@ -47,6 +47,8 @@ import { logWarn, errorText } from './log';
 import { sealReport } from './envelope';
 import { browserFamily, osFamily, CHROMIUM_FAMILIES } from './browserFamily';
 import { AGENT_CODES, onPageMarks, pageMarks, startAgentMarks } from './agentMarks';
+import { pageModeOf, resolvePage, validLabel } from './pagePath';
+import type { DeviceRiskPageMode, DeviceRiskPageSource } from './pagePath';
 
 export { browserFamily, osFamily };
 
@@ -131,6 +133,13 @@ export interface DeviceRiskBody {
   p: DeviceRiskPurpose;
   /** The page's origin. */
   aud: string;
+  /**
+   * The page (3.3.0): a label (`checkout-login`) or the cleaned path (`/checkout/login`). Right after `aud`,
+   * inside the sealed text. Both `pg` and `pgs` or neither (never null or empty).
+   */
+  pg?: string;
+  /** Where `pg` came from (3.3.0). */
+  pgs?: DeviceRiskPageSource;
   /** Unix seconds. */
   iat: number;
   /** base64url of 16 random bytes; the server accepts each once. */
@@ -167,6 +176,14 @@ export interface DeviceRiskCollectOptions {
   encrypt?: boolean;
   /** Touchque's fresh value for this report (`identify` asks for it first; 3.1.0). */
   challenge?: string | null;
+  /** A page label (`checkout-login`): wins over the automatic path. Invalid: ignored with a console warning that does not repeat the value. */
+  page?: string;
+  /**
+   * Send the automatic cleaned path when no label is given. identify(): default true, sent only when the
+   * workspace's page mode is `path`. collect(): sent only when this is `true` (collect cannot ask Touchque for
+   * the mode; the server drops it under label_only/off).
+   */
+  pagePath?: boolean;
 }
 
 export interface DeviceRiskIdentifyOptions extends DeviceRiskCollectOptions {
@@ -192,7 +209,16 @@ export interface DeviceRiskIdentification {
   requestId: string;
   /** 0.99 sealed by the device key, 0.95 its stored id, up to 0.9 a match of its traits, 0.5 to 0.6 a first sight. */
   confidence: number;
+  /** What the report carried (null: no page). Since 3.3.0. */
+  page: string | null;
+  pageSource: DeviceRiskPageSource | null;
+  /** The workspace's page mode from Touchque's answer, null when Touchque did not say (older server, timeout). */
+  pageMode: DeviceRiskPageMode | null;
 }
+
+/** The page a report carries (both null: none). */
+interface ReportPage { pg: string | null; pgs: DeviceRiskPageSource | null }
+const NO_PAGE: ReportPage = { pg: null, pgs: null };
 
 export interface DeviceRisk {
   /**
@@ -774,13 +800,34 @@ function pageOrigin(win: Window): string {
   try { const o = win.location.origin; return o && o !== 'null' ? o : ''; } catch { return ''; }
 }
 
+/** `location.pathname` only: never the query string, the fragment, the full address, the title or the referrer. */
+function pagePathname(win: Window): string | null {
+  try { const p = win.location.pathname; return typeof p === 'string' ? p : null; } catch { return null; }
+}
+
+/**
+ * The page of a report built without a challenge answer (collect, report): a label, or the automatic path
+ * only when `pagePath: true` (collect cannot ask Touchque for the page mode). Read now, synchronously.
+ */
+function pageWithoutAnswer(options: DeviceRiskCollectOptions, win: Window): ReportPage {
+  try {
+    return resolvePage({
+      explicit: validLabel(options.page),
+      pathname: options.pagePath === true ? pagePathname(win) : null,
+      pageMode: options.pagePath === true ? 'path' : null,
+    });
+  } catch {
+    return NO_PAGE;
+  }
+}
+
 /** Builds the report. Never throws: every part fails soft. */
 export async function buildDeviceRiskReport(options: DeviceRiskCollectOptions, win: Window = window): Promise<DeviceRiskReport> {
-  return (await buildReport(options, win)).report;
+  return (await buildReport(options, win, pageWithoutAnswer(options, win))).report;
 }
 
 /** The report and the body it carries (identify remembers the body's s.auto for late evidence). */
-async function buildReport(options: DeviceRiskCollectOptions, win: Window): Promise<{ report: DeviceRiskReport; body: DeviceRiskBody }> {
+async function buildReport(options: DeviceRiskCollectOptions, win: Window, page: ReportPage): Promise<{ report: DeviceRiskReport; body: DeviceRiskBody }> {
   const started = Date.now();
   const timeoutMs = options.timeoutMs ?? 1500;
   const purpose: DeviceRiskPurpose = DEVICE_RISK_PURPOSES.includes(options.purpose) ? options.purpose : 'sign_in';
@@ -800,6 +847,8 @@ async function buildReport(options: DeviceRiskCollectOptions, win: Window): Prom
     v: 1,
     p: purpose,
     aud: pageOrigin(win),
+    // The page (3.3.0), right after aud: inside the text the seal covers.
+    ...(page.pg !== null && page.pgs !== null && { pg: page.pg, pgs: page.pgs }),
     iat: Math.floor(Date.now() / 1000),
     nonce: randomNonce(),
     sid: readOrCreateDeviceId(),
@@ -835,7 +884,7 @@ async function buildReport(options: DeviceRiskCollectOptions, win: Window): Prom
 }
 
 /** The tag's version, in every report (tv). */
-export const REPORT_TAG_VERSION = '3.2.0';
+export const REPORT_TAG_VERSION = '3.3.0';
 
 /**
  * Brave: its `navigator.brave` object, and on Chromium its own brand in the
@@ -897,9 +946,6 @@ export function createDeviceRisk(win?: Window): DeviceRisk {
     const now = Date.now();
     return late.filter((t) => !t.closed && t.updates < LATE_MAX_UPDATES && now - t.at < LATE_WINDOW_MS);
   };
-  const sameOrigin = (base: string) => {
-    try { return new URL(base).origin === pageOrigin(target()); } catch { return false; }
-  };
   /** One update with the codes `t` does not have yet. `outlive`: the page may be going away (a submit). */
   const sendLate = (t: LateTarget, codes: string[], outlive: boolean) => {
     const fresh = codes.filter((c) => !t.sent.has(c));
@@ -909,19 +955,13 @@ export function createDeviceRisk(win?: Window): DeviceRisk {
     const url = `${t.base}/device-risk/identify`;
     const body = JSON.stringify({ siteKey: t.siteKey, requestId: t.requestId, late: { auto: fresh } });
     const unsent = () => { for (const c of fresh) t.sent.delete(c); };
-    if (outlive && sameOrigin(t.base)) {
-      // To the page's own origin (a first-party /_tq/ proxy): a beacon, which outlives the page and
-      // carries the page's cookies, as identify does there.
-      try {
-        const nav = target().navigator as Navigator;
-        if (typeof nav.sendBeacon === 'function' && nav.sendBeacon(url, body)) return;
-      } catch { /* the fetch below */ }
-    }
-    // keepalive: it finishes after the page has gone. A beacon would always send cookies; like
-    // identify, nothing sends one to api.touchque.com.
+    // keepalive: it finishes after the page has gone. Cookies only to the page's own origin (a
+    // first-party /_tq/ proxy), as identify does there; none to api.touchque.com. No Referer (3.3.0):
+    // a beacon cannot leave it out, so the update is always this fetch.
     Promise.resolve()
       .then(() => t.doFetch.call(globalThis, url, {
         method: 'POST', headers: { 'Content-Type': 'text/plain' }, body, credentials: 'same-origin', keepalive: true,
+        referrerPolicy: 'no-referrer',
       }))
       .then(async (res) => {
         const status = typeof res?.status === 'number' ? res.status : 0;
@@ -966,10 +1006,10 @@ export function createDeviceRisk(win?: Window): DeviceRisk {
     schedule();
   };
 
-  /** The encoded report, and the s.auto it carries. */
-  const collectWith = async (options: DeviceRiskCollectOptions): Promise<{ encoded: string; auto: string[] }> => {
+  /** The encoded report, the s.auto and the page it carries. */
+  const collectWith = async (options: DeviceRiskCollectOptions, page: ReportPage): Promise<{ encoded: string; auto: string[]; page: ReportPage }> => {
     try {
-      const { report, body } = await buildReport(options, target());
+      const { report, body } = await buildReport(options, target(), page);
       let plain: DeviceRiskReport = report;
       let encoded = encodeJson(plain);
       if (encoded.length > MAX_ENCODED) {
@@ -980,16 +1020,21 @@ export function createDeviceRisk(win?: Window): DeviceRisk {
         encoded = encodeJson(plain);
       }
       // Encrypted for Touchque (envelope.ts); the plain report only without WebCrypto.
-      if (options.encrypt === false) return { encoded, auto: body.s.auto };
-      return { encoded: (await sealReport(JSON.stringify(plain))) || encoded, auto: body.s.auto };
+      if (options.encrypt === false) return { encoded, auto: body.s.auto, page };
+      return { encoded: (await sealReport(JSON.stringify(plain))) || encoded, auto: body.s.auto, page };
     } catch {
-      return { encoded: encodeJson({ v: 1, body: JSON.stringify({ v: 1, p: options.purpose, error: true }) }), auto: [] };
+      return { encoded: encodeJson({ v: 1, body: JSON.stringify({ v: 1, p: options.purpose, error: true }) }), auto: [], page: NO_PAGE };
     }
   };
 
   const api: DeviceRisk = {
     report: (options) => buildDeviceRiskReport(options, target()),
     async identify(options) {
+      // The page's path is read now, before any wait (3.3.0): a single-page app that moves on while
+      // Touchque answers the challenge cannot give this identification the next page.
+      // No window (a server render, a worker): no path, and identify goes on to its own checks.
+      let pathname: string | null = null;
+      try { pathname = pagePathname(target()); } catch { /* no window */ }
       if (!options || typeof options.siteKey !== 'string' || !SITE_KEY.test(options.siteKey)) {
         throw new Error('deviceRisk.identify: siteKey must be your workspace\'s Device risk site key (tqpk_…)');
       }
@@ -1000,15 +1045,23 @@ export function createDeviceRisk(win?: Window): DeviceRisk {
       try {
         // Touchque's fresh value first (3.1.0): the report carries it, so it can't be built ahead
         // of time or elsewhere. Without an answer in time the report goes without one.
-        const fresh = await within((async () => {
+        // The answer also says the workspace's page mode (3.3.0): under label_only or off no path is sent.
+        const answer = await within((async () => {
           const r = await doFetch.call(globalThis, `${base}/device-risk/identify`, {
             method: 'POST', headers: { 'Content-Type': 'text/plain' }, credentials: 'same-origin',
+            // No Referer (3.3.0): a first-party proxy never gets the page's full address, query string included.
+            referrerPolicy: 'no-referrer',
             body: JSON.stringify({ siteKey: options.siteKey, challenge: true }),
           });
-          const out = r.ok ? await r.json().catch(() => null) as { challenge?: unknown } | null : null;
-          return out && typeof out.challenge === 'string' ? out.challenge : null;
+          const out = r.ok ? await r.json().catch(() => null) as { challenge?: unknown; pageMode?: unknown } | null : null;
+          return out && typeof out.challenge === 'string' ? { challenge: out.challenge, pageMode: pageModeOf(out.pageMode) } : null;
         })().catch(() => null), options.timeoutMs ?? 1500, null);
-        const { encoded: report, auto } = await collectWith({ ...options, challenge: fresh });
+        const pageMode = answer ? answer.pageMode : null;
+        let page: ReportPage = NO_PAGE;
+        try {
+          page = resolvePage({ explicit: validLabel(options.page), pathname, pageMode, pagePath: options.pagePath });
+        } catch { /* no page */ }
+        const { encoded: report, auto, page: sent } = await collectWith({ ...options, challenge: answer ? answer.challenge : null }, page);
         // text/plain: a simple request, so no CORS preflight.
         const res = await doFetch.call(globalThis, `${base}/device-risk/identify`, {
           method: 'POST',
@@ -1017,6 +1070,7 @@ export function createDeviceRisk(win?: Window): DeviceRisk {
           // Only to the page's own origin (a first-party /_tq/ proxy): Touchque's HttpOnly
           // first-party cookie goes there and back. To api.touchque.com it sends no cookie.
           credentials: 'same-origin',
+          referrerPolicy: 'no-referrer',
         });
         const out = await res.json().catch(() => null) as Partial<DeviceRiskIdentification> & { code?: string } | null;
         if (!res.ok || !out || typeof out.visitorId !== 'string' || typeof out.requestId !== 'string') {
@@ -1028,7 +1082,14 @@ export function createDeviceRisk(win?: Window): DeviceRisk {
         try {
           remember({ requestId: out.requestId, siteKey: options.siteKey, base, doFetch, at: Date.now(), sent: new Set(auto), updates: 0, closed: false });
         } catch { /* no late evidence for this one */ }
-        return { visitorId: out.visitorId, requestId: out.requestId, confidence: typeof out.confidence === 'number' ? out.confidence : 0 };
+        return {
+          visitorId: out.visitorId,
+          requestId: out.requestId,
+          confidence: typeof out.confidence === 'number' ? out.confidence : 0,
+          page: sent.pg,
+          pageSource: sent.pgs,
+          pageMode,
+        };
       } catch (err) {
         logWarn(`Touchque deviceRisk.identify: Touchque could not be reached (${errorText(err)})`);
         return null;
@@ -1046,7 +1107,10 @@ export function createDeviceRisk(win?: Window): DeviceRisk {
       } catch { /* never break the page's submit */ }
     },
     async collect(options) {
-      return (await collectWith(options)).encoded;
+      // Read now, before any wait: a label, or the cleaned path only with pagePath: true.
+      let page: ReportPage = NO_PAGE;
+      try { page = pageWithoutAnswer(options, target()); } catch { /* no window: no page */ }
+      return (await collectWith(options, page)).encoded;
     },
   };
   return api;

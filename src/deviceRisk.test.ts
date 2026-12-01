@@ -4,8 +4,12 @@ import { createBrowserKey, deviceSealMessage, type BrowserKeyStore } from './bro
 import {
   buildDeviceRiskReport, createDeviceRisk, osFamily, browserFamily, tamperFindings, vmFindings, automationFindings, consistencyFindings, jsEngine,
   cdpAttached, stackTools, LATE_MAX_UPDATES,
-  type DeviceRiskBody, type DeviceRiskReport,
+  type DeviceRiskBody, type DeviceRiskReport, type DeviceRiskIdentifyOptions,
 } from './deviceRisk';
+import { setTouchqueLogger } from './log';
+import type { DeviceRiskPageMode } from './pagePath';
+
+type DeviceRiskPageModeAnswer = DeviceRiskPageMode | 'none' | 'silent';
 import { sealReport } from './envelope';
 import { REPORT_KEY } from './reportKey';
 import { addPageMark, startAgentMarks, stopAgentMarks } from './agentMarks';
@@ -173,7 +177,8 @@ describe('deviceRisk.identify', () => {
       ? { ok: true, status: 200, json: async () => ({ challenge: 'ch1.1764064800.aaaaaaaaaaaaaaaaaaaaaa.bbbbbbbbbbbbbbbbbbbbbb' }) }
       : { ok: true, status: 200, json: async () => ({ visitorId: 'tqv_x', requestId: 'dre_y', confidence: 0.99 }) }) as never);
     const out = await createDeviceRisk().identify({ siteKey: SITE_KEY, purpose: 'sign_up', browserKey: null, apiBaseUrl: 'https://api.example.com/', fetch: fetchMock as unknown as typeof fetch });
-    expect(out).toEqual({ visitorId: 'tqv_x', requestId: 'dre_y', confidence: 0.99 });
+    // 3.3.0: an older answer without pageMode: labels only, and none was given.
+    expect(out).toEqual({ visitorId: 'tqv_x', requestId: 'dre_y', confidence: 0.99, page: null, pageSource: null, pageMode: null });
     // 3.1.0: Touchque's fresh value first, then the report that carries it.
     expect(JSON.parse(String((fetchMock.mock.calls[0] as unknown as [string, RequestInit])[1].body))).toEqual({ siteKey: SITE_KEY, challenge: true });
     const [url, init] = (fetchMock.mock.calls[1] as unknown) as [string, RequestInit];
@@ -407,19 +412,21 @@ describe('late evidence (3.2.0)', () => {
     expect(server.lates().map((c) => (c.body.late as { auto: string[] }).auto)).toEqual([['claude_agent'], ['comet_agent'], ['genspark_agent'], ['browser_use'], ['stagehand']]);
   });
 
-  test('at a submit: a beacon to the page\'s own origin (first-party proxy), with what was still waiting', async () => {
+  test('at a submit to the page\'s own origin (first-party proxy): a keepalive fetch with no Referer, never a beacon (3.3.0)', async () => {
     const server = touchque();
     const beacon = vi.fn(() => true);
     Object.defineProperty(navigator, 'sendBeacon', { value: beacon, configurable: true });
     const { risk } = await identify(server, window.location.origin);
     addPageMark(window, 'scripted_click');
     risk.flush();
-    expect(beacon).toHaveBeenCalledTimes(1);
-    const [url, body] = beacon.mock.calls[0] as unknown as [string, string];
-    expect(url).toBe(`${window.location.origin}/device-risk/identify`);
-    expect(JSON.parse(body)).toEqual({ siteKey: SITE_KEY, requestId: 'dre_late', late: { auto: ['scripted_click'] } });
-    await vi.advanceTimersByTimeAsync(1000);
-    expect(server.lates()).toEqual([]);
+    await vi.advanceTimersByTimeAsync(0);
+    // A beacon always sends the page's full address as Referer; the fetch leaves it out.
+    expect(beacon).not.toHaveBeenCalled();
+    expect(server.lates()).toHaveLength(1);
+    const [late] = server.lates();
+    expect(late.url).toBe(`${window.location.origin}/device-risk/identify`);
+    expect(late.body).toEqual({ siteKey: SITE_KEY, requestId: 'dre_late', late: { auto: ['scripted_click'] } });
+    expect(late.init).toMatchObject({ keepalive: true, credentials: 'same-origin', referrerPolicy: 'no-referrer' });
   });
 
   test('at a submit to api.touchque.com: fetch with keepalive and no cookie (a beacon always sends them)', async () => {
@@ -432,7 +439,7 @@ describe('late evidence (3.2.0)', () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(beacon).not.toHaveBeenCalled();
     expect(server.lates()).toHaveLength(1);
-    expect(server.lates()[0].init).toMatchObject({ keepalive: true, credentials: 'same-origin' });
+    expect(server.lates()[0].init).toMatchObject({ keepalive: true, credentials: 'same-origin', referrerPolicy: 'no-referrer' });
   });
 
   test('a refusal is final (an expired or unknown identification); no identification, nothing sent', async () => {
@@ -510,7 +517,133 @@ describe('traits that cannot all be true (anti-detect browsers, emulators, phone
     expect(vmFindings(safari, 'Apple|Apple M5')).not.toContain('headless_window');
     const plain = await createDeviceRisk().collect({ purpose: 'sign_in', browserKey: null, encrypt: false, challenge: 'ch1.1.x.y' });
     const body = JSON.parse(JSON.parse(Buffer.from(plain, 'base64url').toString('utf8')).body);
-    expect(body).toMatchObject({ ch: 'ch1.1.x.y', tv: '3.2.0' });
+    expect(body).toMatchObject({ ch: 'ch1.1.x.y', tv: '3.3.0' });
   });
 });
 
+
+describe('the page (3.3.0)', () => {
+  const SITE_KEY = `tqpk_${'c'.repeat(32)}`;
+  const API = 'https://api.example.com';
+  type Answer = DeviceRiskPageModeAnswer;
+
+  /** Touchque: the challenge answer carries `pageMode` ('none': an older server's answer; 'silent': no answer in time). */
+  function touchque(answer: Answer, onChallenge?: () => void) {
+    const calls: Array<{ url: string; init: RequestInit; body: Record<string, unknown> }> = [];
+    const fetchMock = vi.fn(async (url: string, init: RequestInit) => {
+      const body = JSON.parse(String(init.body)) as Record<string, unknown>;
+      calls.push({ url, init, body });
+      if (body.challenge) {
+        onChallenge?.();
+        if (answer === 'silent') return new Promise(() => { /* never answers */ });
+        return { ok: true, status: 200, json: async () => ({ challenge: 'ch1.1.x.y', ...(answer !== 'none' && { pageMode: answer }) }) };
+      }
+      return { ok: true, status: 200, json: async () => ({ visitorId: 'tqv_x', requestId: 'dre_page', confidence: 0.9 }) };
+    });
+    const sentBody = () => {
+      const report = calls.find((c) => typeof c.body.report === 'string')!.body.report as string;
+      return JSON.parse(JSON.parse(Buffer.from(report, 'base64url').toString('utf8')).body) as DeviceRiskBody;
+    };
+    return { fetch: fetchMock as unknown as typeof fetch, calls, sentBody };
+  }
+  const identify = (server: ReturnType<typeof touchque>, extra: Partial<DeviceRiskIdentifyOptions> = {}) => createDeviceRisk().identify({
+    siteKey: SITE_KEY, purpose: 'sign_in', browserKey: null, apiBaseUrl: API, fetch: server.fetch, encrypt: false, timeoutMs: 50, ...extra,
+  });
+
+  beforeEach(() => { window.history.pushState({}, '', '/checkout/orders/12345?coupon=ali@example.com#step2'); });
+  afterEach(() => { window.history.pushState({}, '', '/'); setTouchqueLogger(null); });
+
+  test('pg and pgs sit right after aud, inside the sealed text; a changed page breaks the seal', async () => {
+    const r = await buildDeviceRiskReport({ purpose: 'sign_in', browserKey: nodeKey(), page: 'checkout-login' });
+    expect(Object.keys(JSON.parse(r.body)).slice(0, 6)).toEqual(['v', 'p', 'aud', 'pg', 'pgs', 'iat']);
+    expect(bodyOf(r)).toMatchObject({ pg: 'checkout-login', pgs: 'label' });
+    const s = r.seal!;
+    const verifies = (text: string) => verify('sha256',
+      Buffer.from(deviceSealMessage(s.aud, s.iat, s.nonce, createHash('sha256').update(text, 'utf8').digest('base64url')), 'utf8'),
+      { key: s.jwk as unknown as webcrypto.JsonWebKey, format: 'jwk', dsaEncoding: 'ieee-p1363' }, Buffer.from(s.sig, 'base64url'));
+    expect(verifies(r.body)).toBe(true);
+    expect(verifies(r.body.replace('"pg":"checkout-login"', '"pg":"checkout-other"'))).toBe(false);
+    // No page: neither key (never null, never empty).
+    const none = await buildDeviceRiskReport({ purpose: 'sign_in', browserKey: null });
+    expect(none.body).not.toMatch(/"pgs?"/);
+    expect(Object.keys(JSON.parse(none.body)).slice(0, 4)).toEqual(['v', 'p', 'aud', 'iat']);
+  });
+
+  test('identify sends the cleaned path when Touchque says path, never the query string or the fragment', async () => {
+    const server = touchque('path');
+    const id = await identify(server);
+    expect(server.sentBody()).toMatchObject({ pg: '/checkout/orders/:n', pgs: 'path' });
+    expect(JSON.stringify(server.sentBody())).not.toContain('coupon');
+    expect(id).toMatchObject({ requestId: 'dre_page', page: '/checkout/orders/:n', pageSource: 'path', pageMode: 'path' });
+  });
+
+  test('no path under label_only, off, an older answer without pageMode, or no answer in time; labels except under off', async () => {
+    for (const answer of ['label_only', 'off', 'none', 'silent'] as const) {
+      const server = touchque(answer);
+      const id = await identify(server);
+      expect(server.sentBody(), answer).not.toHaveProperty('pg');
+      expect(server.sentBody(), answer).not.toHaveProperty('pgs');
+      expect(id, answer).toMatchObject({ page: null, pageSource: null, pageMode: answer === 'label_only' || answer === 'off' ? answer : null });
+    }
+    for (const answer of ['label_only', 'none', 'silent', 'path'] as const) {
+      const server = touchque(answer);
+      const id = await identify(server, { page: 'checkout-login' });
+      expect(server.sentBody(), answer).toMatchObject({ pg: 'checkout-login', pgs: 'label' });
+      expect(id, answer).toMatchObject({ page: 'checkout-login', pageSource: 'label' });
+    }
+    const off = touchque('off');
+    expect(await identify(off, { page: 'checkout-login' })).toMatchObject({ page: null, pageMode: 'off' });
+    expect(off.sentBody()).not.toHaveProperty('pg');
+    // pagePath: false: no automatic path even when Touchque allows it.
+    const noPath = touchque('path');
+    expect(await identify(noPath, { pagePath: false })).toMatchObject({ page: null, pageMode: 'path' });
+    expect(noPath.sentBody()).not.toHaveProperty('pg');
+  });
+
+  test('the path is the one read when identify() was called: a route change during the challenge does not move it', async () => {
+    window.history.pushState({}, '', '/start/login');
+    const server = touchque('path', () => window.history.pushState({}, '', '/next/page'));
+    const id = await identify(server);
+    expect(window.location.pathname).toBe('/next/page');
+    expect(server.sentBody()).toMatchObject({ pg: '/start/login', pgs: 'path' });
+    expect(id?.page).toBe('/start/login');
+  });
+
+  test('every call of identify, and late evidence, sends no Referer', async () => {
+    const server = touchque('path');
+    await identify(server);
+    expect(server.calls).toHaveLength(2);
+    for (const c of server.calls) expect(c.init.referrerPolicy).toBe('no-referrer');
+  });
+
+  test('collect sends the automatic path only with pagePath: true; a label always', async () => {
+    const decode = (encoded: string) => JSON.parse(JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8')).body) as DeviceRiskBody;
+    const risk = createDeviceRisk();
+    expect(decode(await risk.collect({ purpose: 'sign_in', browserKey: null, encrypt: false }))).not.toHaveProperty('pg');
+    expect(decode(await risk.collect({ purpose: 'sign_in', browserKey: null, encrypt: false, pagePath: false }))).not.toHaveProperty('pg');
+    expect(decode(await risk.collect({ purpose: 'sign_in', browserKey: null, encrypt: false, pagePath: true })))
+      .toMatchObject({ pg: '/checkout/orders/:n', pgs: 'path' });
+    expect(decode(await risk.collect({ purpose: 'sign_in', browserKey: null, encrypt: false, page: 'reset', pagePath: true })))
+      .toMatchObject({ pg: 'reset', pgs: 'label' });
+  });
+
+  test('an invalid label is ignored with a warning that does not repeat it; the identification goes on', async () => {
+    const warn = vi.fn();
+    setTouchqueLogger({ warn });
+    const bad = 'Order 12345 for Ayse Yilmaz';
+    const server = touchque('label_only');
+    const id = await identify(server, { page: bad });
+    expect(id?.requestId).toBe('dre_page');
+    expect(server.sentBody()).not.toHaveProperty('pg');
+    const messages = warn.mock.calls.map((c) => String(c[0]));
+    expect(messages).toContain(`Touchque: page label ignored (not a valid label, ${bad.length} characters)`);
+    for (const m of messages) {
+      expect(m).not.toContain(bad);
+      expect(m).not.toContain('Ayse');
+      expect(m).not.toContain('12345');
+    }
+    // Under path the next level (the path) is used.
+    const path = touchque('path');
+    expect(await identify(path, { page: bad })).toMatchObject({ page: '/checkout/orders/:n', pageSource: 'path' });
+  });
+});

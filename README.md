@@ -1,8 +1,8 @@
 # @touchque/device-risk
 
-Touchque Device Risk for the browser. It recognises the browser on your sign-in, sign-up, password-reset,
-approval and payment pages, gives it a visitor ID of your workspace, and tells bots, emulators, anti-detect
-browsers and spoofed phones apart. The same code is the script tag Touchque serves at
+Touchque Device Risk for the browser. It recognises the browser on your sign-in, sign-up, password-reset and
+approval pages, gives it a visitor ID of your workspace, tells bots, emulators, anti-detect browsers and spoofed
+phones apart, and says which page each identification came from. The same code is the script tag Touchque serves at
 `https://cdn.touchque.com/device/vX.Y.Z/script.js`.
 
 Your server reads what Touchque decided with a Device Risk server package: `@touchque/device-risk-node`,
@@ -47,7 +47,7 @@ anything about it asks for more.
 
 ```html
 <script src="https://cdn.touchque.com/device/v3.0.0/script.js" data-site-key="tqpk_…" data-purpose="sign_in"
-        integrity="sha384-…" crossorigin="anonymous" async></script>
+        integrity="sha384-…" crossorigin="anonymous" referrerpolicy="no-referrer" async></script>
 ```
 
 ```typescript
@@ -79,9 +79,11 @@ the rest: the numbers serve the sign-in's security, tell no person from another 
 verdict.
 
 Single-page apps read `window.TouchqueDevice`: `await TouchqueDevice.ready` (the first identification, or null),
-`TouchqueDevice.value()` (what to send now: the requestId and the pointer summary), `TouchqueDevice.requestId`,
-`TouchqueDevice.refresh()`, and the `touchque:device` event on `document` after each new identification. With npm
-instead of the tag: `installDeviceRiskTag({ siteKey, purpose })` does the same.
+`TouchqueDevice.value(purpose?, page?)` (what to send now: the requestId and the pointer summary),
+`TouchqueDevice.requestId`, `TouchqueDevice.page` (3.3.0), `TouchqueDevice.refresh(purpose?, page?)`, and the
+`touchque:device` event on `document` after each new identification (its `detail` carries `page` and `pageSource`
+since 3.3.0). With npm instead of the tag: `installDeviceRiskTag({ siteKey, purpose, page, pagePath })` does the
+same. Which page each identification belongs to: see [Pages](#pages).
 
 **What a missing tag gets.** Nothing on the page is trusted. requestIds are made only by Touchque's server, used
 for one account, bound to your site's origin and to 15 minutes; your server reads the verdict by requestId and the
@@ -107,7 +109,8 @@ The tag then points at your domain (`data-api` is where it sends the identify ca
 
 ```html
 <script src="https://www.example.com/_tq/device/v3.0.0/script.js" data-site-key="tqpk_…" data-purpose="sign_in"
-        data-api="https://www.example.com/_tq" integrity="sha384-…" crossorigin="anonymous" async></script>
+        data-api="https://www.example.com/_tq" integrity="sha384-…" crossorigin="anonymous" referrerpolicy="no-referrer"
+        async></script>
 ```
 
 Your Content-Security-Policy needs only `'self'` for both (`script-src`, `connect-src`).
@@ -131,6 +134,7 @@ location /_tq/device/ {
     proxy_ssl_server_name on;
     proxy_set_header Cookie "";
     proxy_set_header Authorization "";
+    proxy_set_header Referer "";
 }
 location = /_tq/device-risk/identify {
     limit_except POST { deny all; }
@@ -138,6 +142,7 @@ location = /_tq/device-risk/identify {
     proxy_ssl_server_name on;
     proxy_set_header Cookie "";
     proxy_set_header Authorization "";
+    proxy_set_header Referer "";                         # the page's full address, query string included: never passed on
     proxy_set_header X-Forwarded-For "";
     proxy_set_header X-Touchque-Proxy-Secret "tqps_…";   # from Device risk → Settings; keep this file out of git
     proxy_set_header X-Touchque-Client-IP $remote_addr;  # behind a load balancer: set_real_ip_from + real_ip_header first
@@ -181,7 +186,13 @@ export const config = { matcher: '/_tq/:path*' };
 export async function middleware(req: NextRequest) {
   const { pathname } = req.nextUrl;
   if (req.method === 'GET' && pathname.startsWith('/_tq/device/')) {
-    return NextResponse.rewrite(new URL('https://cdn.touchque.com/device/' + pathname.slice('/_tq/device/'.length)));
+    // Passed on without the page's cookies and Referer (the page's full address, query string included).
+    const headers = new Headers(req.headers);
+    headers.delete('cookie');
+    headers.delete('referer');
+    return NextResponse.rewrite(new URL('https://cdn.touchque.com/device/' + pathname.slice('/_tq/device/'.length)), {
+      request: { headers },
+    });
   }
   if (req.method === 'POST' && pathname === '/_tq/device-risk/identify') {
     const r = await fetch('https://api.touchque.com/device-risk/identify', {
@@ -201,7 +212,8 @@ export async function middleware(req: NextRequest) {
 }
 ```
 
-If you already have a middleware, add the two `/_tq/` branches at its top and `'/_tq/:path*'` to its matcher.
+If you already have a middleware, add the two `/_tq/` branches at its top and `'/_tq/:path*'` to its matcher. The
+identify branch builds its own headers, so neither the page's cookies nor its `Referer` reach Touchque.
 
 **Vercel rewrites** (`vercel.json`, any framework). A rewrite cannot add the proxy secret, so this suits small sites;
 at volume, use the middleware above (or a Vercel function doing the same) for the identify path:
@@ -215,6 +227,10 @@ at volume, use the middleware above (or a Vercel function doing the same) for th
 }
 ```
 
+A rewrite passes the request's headers on as they came. Since 3.3.0 the tag's own calls send no `Referer`
+(`referrerPolicy: 'no-referrer'`), and `referrerpolicy="no-referrer"` on the script element does the same for the
+script itself, so your proxy never receives the page's full address either.
+
 A Touchque Login custom domain (verified) serves both paths itself: Device risk → Settings then shows the tag with
 `https://login.example.com/_tq`, nothing to proxy. In every case Touchque still checks the page's `Origin` against
 your verified domains and listed origins, so pass `Origin` on unchanged (nginx passes it as it came; the Worker and
@@ -226,8 +242,9 @@ the middleware set it).
 import { deviceRisk } from '@touchque/device-risk';
 
 // When the form is sent (purpose: 'sign_in' | 'sign_up' | 'password_reset' | 'approval'):
-const id = await deviceRisk.identify({ siteKey: 'tqpk_…', purpose: 'sign_up' });
-// id: { visitorId: 'tqv_…', requestId: 'dre_…', confidence: 0.99 }, or null when Touchque could not be reached
+const id = await deviceRisk.identify({ siteKey: 'tqpk_…', purpose: 'sign_up', page: 'checkout-sign-up' });
+// id: { visitorId: 'tqv_…', requestId: 'dre_…', confidence: 0.99, page: 'checkout-sign-up', pageSource: 'label',
+//       pageMode: 'path' }, or null when Touchque could not be reached
 form.elements.deviceRiskRequestId.value = id?.requestId ?? '';
 ```
 
@@ -276,3 +293,92 @@ privacy notice. In Turkey (KVKK) account security can rest on legitimate interes
 reading the device needs consent unless it is strictly necessary for the security of a sign-in the user asked
 for (ePrivacy art. 5(3)), and a check that lets a known device do less does not count. Ask your lawyer. A
 starting text is on the dashboard's Device risk → Settings tab.
+
+## Pages
+
+Since 3.3.0 every identification says which page it came from, so the dashboard (Device risk → Overview → Pages)
+and the API (`GET /device-risk/stats`, `GET /device-risk/pages`, the check answer, webhooks) show identifications,
+step-ups and bots per page. The page is either a **label** you set or the page's **path**, cleaned in the browser.
+It is display and statistics only: it never changes a verdict or a score.
+
+**Labels.** A label is lowercase ASCII letters, digits and `_ . / -`, 1 to 48 characters, starting with a letter or
+a digit (`checkout-login`, `account/settings`, `sign-in-step-2`). It may not carry what the path cleaning would mask:
+no run of 3 digits (`order-12345`), no letter-and-digit token (`a1b2c3`), no UUID, no long hex. From highest to
+lowest:
+
+1. a form's own `data-touchque-page="checkout-login"` (the form being filled or sent);
+2. `deviceRisk.identify({ page })`, `deviceRisk.collect({ page })`, `TouchqueDevice.refresh(purpose, page)` and
+   `TouchqueDevice.value(purpose, page)`;
+3. the script tag's `data-page="checkout-login"`;
+4. the cleaned path of the page (below), when your workspace tracks paths and you did not turn it off with
+   `data-page-path="off"` on the script tag (`pagePath: false` in code);
+5. otherwise no page.
+
+An invalid label is skipped (the next one is used) with one console warning that names the problem and the
+length, never the value (`Touchque: page label ignored (not a valid label, 23 characters)`; warnings show with
+`setTouchqueLogger(console)` or `data-debug` on the tag).
+
+```html
+<script src="https://cdn.touchque.com/device/v3.3.0/script.js" data-site-key="tqpk_…" data-purpose="sign_in"
+        data-page="sign-in" integrity="sha384-…" crossorigin="anonymous" referrerpolicy="no-referrer" async></script>
+
+<form data-touchque-page="checkout-login" method="post">…</form>
+```
+
+**Never put personal data in a page name**: no person's name, email, phone, order or account number. A label is
+your own choice and Touchque keeps it as you send it.
+
+**The cleaned path.** Only `location.pathname` is read: never the query string, the fragment, the full address,
+the title or the referrer. The browser cleans it before sending, and Touchque's servers clean it again with the
+same rules:
+
+| Path on the page | Sent as | Why |
+|---|---|---|
+| `/Checkout/Login/` | `/checkout/login` | lower case, no trailing slash |
+| `/login?email=a@b.com&token=123` | `/login` | the query string and the fragment are never read |
+| `/users/ali@x.com/edit` | `/users/:email/edit` | anything with `@` |
+| `/orders/12345`, `/promo2024` | `/orders/:n`, `/:n` | 3 digits or more |
+| `/tel/90/555/11/22/33`, `/dob/01/12/90` | `/tel/:n/:n/:n/:n/:n`, `/dob/:n/:n/:n` | 3 numbers or more in a row |
+| `/invite/550e8400-e29b-41d4-a716-446655440000` | `/invite/:id` | a UUID |
+| `/r/x7k9q2`, `/t/0123456789abcdef0123` | `/r/:token`, `/t/:token` | letters mixed with digits, long hex, JWTs, random mixed case |
+| `/reset/abcdefghijklmnop`, `/verify/abcdefgh` | `/reset/:token`, `/verify/:token` | the part after reset, verify, confirm, magic, invite, activate, token, unsubscribe |
+| `/step/2`, `/2fa`, `/v1/sign-in` | kept | 1 or 2 digits |
+| `/a/b/c/d/e/f/g/h` | `/a/b/c/d/e/:more` | at most 6 parts and 128 characters |
+| `/x/%E2%80%AEevil`, `/a%20b` | `/x/:token`, `/:token` | spaces, punctuation, invisible and direction characters |
+
+Words without digits are kept, so a path that carries a person's name (`/user/john-smith`) or a letters-only token
+after another word (`/s/abcdefghijklmnop`) is sent as it is. Use labels (or turn paths off, below) on pages whose
+path carries your customers' data. Touchque lists a path only after 5 different visitors sent it, so a per-person
+path never reaches the page list or the daily counts.
+
+**Your workspace's page tracking** (Device risk → Settings → Page tracking): *Path* (default), *Page names only*
+(labels, never a path) or *Off* (no page at all). The tag learns it from Touchque's answer before it builds the
+report, so under *Page names only* and *Off* no path ever leaves the browser. When Touchque does not answer in time
+(or an older server answers), labels are sent and the path is not. `deviceRisk.collect()` cannot ask Touchque, so it
+sends the path only with `collect({ pagePath: true })` (the server drops it under *Page names only* and *Off*).
+
+**Single-page apps.** The tag keeps one identification per purpose and page: a route change gives a form its own
+page's identification. Limits, per tab: at most 4 pages per purpose (the least recently used goes); only the newest
+page of each purpose is refreshed every 10 minutes and after a submit; a new page's identification starts when its
+form is focused or sent, at most one every 5 seconds per purpose. Until then, and past these limits, a form is sent
+with the newest identification of its purpose (never empty when there is one), and your server can still give the
+right page with `deviceRisk.check(requestId, { event, page })`. The page's first identification carries the label
+when every form of the page's purpose has the same `data-touchque-page` (the tag waits for the parser to reach the
+forms when it runs before that), and it does not count toward the 5 seconds: a labelled form focused right after the
+load starts its own at once. A page's path identification is refreshed only while the browser is on that path: a
+refresh due on another route waits until the form is used on its own path again. A failed identification is tried
+again when its form is focused or added, at most once every 5 seconds. `TouchqueDevice.refresh(purpose, page)` is
+your own call, so a new page starts its identification at once (no 5-second wait): a loop over distinct labels makes
+one call each. The tag reads the path when it identifies; it never patches `history` and never listens to
+`popstate`.
+
+**Your server.** The Device Risk server SDKs' `check(requestId, { page })` (1.2.0) sets the page from your server (an invalid page is
+ignored and the answer says `pageIgnored: true`; it never fails the check). The check answer, `getEvent` and
+webhooks carry `origin`, `page`, `pageSource` and `pageName`.
+
+**The page is reported by the browser: do not use it as proof.** The report is sealed, so the page cannot be changed
+on the way, but anything on the page can lie to its own report. Use it for statistics and alerts, never to let
+anyone through.
+
+**No Referer.** Every call of the tag (`fetch`) uses `referrerPolicy: 'no-referrer'`, and the script tag examples
+carry `referrerpolicy="no-referrer"`: neither Touchque nor your first-party proxy receives the page's full address.
